@@ -52,7 +52,7 @@ The loss test was the most useful test in this repository. It found three bugs t
 2. Empty segments with an old sequence number got no ACK, so Linux's zero-window probes went unanswered ([chapter 5](./05_sending_and_windows.md)).
 3. Segments after a gap were dropped, which is allowed, but made recovery so slow without SACK that the same 128 KiB took from about 3 to over 200 seconds in different runs ([chapter 6](./06_receiving_in_order.md)).
 
-With the fixes, the same transfer took between 0.2 and 3.6 seconds across the CI jobs of one round. The second and third fixes also gained unit tests that reproduce the situation with hand-built frames, so they no longer depend on luck to be found; the first needs a window that limits a retransmission, which only the loss test produces so far.
+With the fixes, the same transfer took between 0.2 and 3.6 seconds across the CI jobs of one round, and between 0.3 and 17.5 seconds in the next: the losses fall at random, and an unlucky run waits through timeouts that double each time. Before them, runs took up to 203 seconds or never finished. The second and third fixes also gained unit tests that reproduce the situation with hand-built frames, so they no longer depend on luck to be found; the first needs a window that limits a retransmission, which only the loss test produces so far.
 
 ## Where to go from here
 
