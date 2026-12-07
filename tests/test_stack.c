@@ -248,16 +248,19 @@ static void test_tcp_out_of_order(void)
 {
     uint32_t iss = connect_from(40003, 100);
     send_tcp(40003, 7, 111, iss + 1, F_ACK, "later", false); /* 10 bytes missing before it */
-    CHECK(g_nout == 1 && out_tcp(0).ack == 101 && out_tcp(0).len == 0);
+    CHECK(g_nout == 1 && out_tcp(0).ack == 101 && out_tcp(0).len == 0); /* a duplicate ACK */
+    /* The gap is filled: the queued segment joins it, and all 15 bytes are
+     * acknowledged and echoed at once. */
     send_tcp(40003, 7, 101, iss + 1, F_ACK, "0123456789", false);
-    CHECK(g_nout == 2 && out_tcp(0).ack == 111 && out_tcp(1).len == 10);
+    CHECK(g_nout == 2 && out_tcp(0).ack == 116 && out_tcp(1).len == 15);
+    CHECK(memcmp(out_tcp(1).data, "0123456789later", 15) == 0);
     /* A probe with an old sequence number (as Linux probes a zero window)
      * gets an ACK with our window; a bare ACK where we expect one does not. */
-    send_tcp(40003, 7, 110, iss + 11, F_ACK, NULL, false);
-    CHECK(g_nout == 1 && out_tcp(0).ack == 111 && out_tcp(0).len == 0);
-    send_tcp(40003, 7, 111, iss + 11, F_ACK, NULL, false);
+    send_tcp(40003, 7, 115, iss + 16, F_ACK, NULL, false);
+    CHECK(g_nout == 1 && out_tcp(0).ack == 116 && out_tcp(0).len == 0);
+    send_tcp(40003, 7, 116, iss + 16, F_ACK, NULL, false);
     CHECK(g_nout == 0);
-    send_tcp(40003, 7, 111, iss + 1, F_RST, NULL, false); /* in the window: closes it */
+    send_tcp(40003, 7, 116, iss + 16, F_RST, NULL, false); /* in the window: closes it */
 }
 
 static void test_tcp_retransmission(void)

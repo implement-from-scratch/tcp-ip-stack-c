@@ -33,6 +33,17 @@ typedef enum {
     TCP_LAST_ACK
 } tcp_state_t;
 
+#define OOO_SLOTS 32 /* segments kept when they arrive ahead of a gap */
+
+/* A segment that arrived after a gap, waiting for the gap to be filled. */
+typedef struct {
+    bool used;
+    bool fin;
+    uint32_t seq;
+    uint16_t len;
+    uint8_t data[1500];
+} ooo_segment_t;
+
 /* One TCP connection: a transmission control block. Sequence numbers are
  * 32-bit and wrap around; the names follow RFC 793. */
 typedef struct {
@@ -60,6 +71,7 @@ typedef struct {
     uint32_t rx_len;
     bool fin_received;
     uint32_t last_window; /* the window in our last segment */
+    ooo_segment_t ooo[OOO_SLOTS];
 
     /* Retransmission (RFC 6298). */
     long rto_deadline; /* 0: the timer is off */

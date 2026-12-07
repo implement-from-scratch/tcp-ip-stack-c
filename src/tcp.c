@@ -303,6 +303,19 @@ static void retransmit(netstack_t *s, tcb_t *c)
     }
 }
 
+/* Fast retransmit resends only the oldest unacknowledged segment, the one
+ * the duplicate ACKs say is missing; the rest has probably arrived. */
+static void resend_first(netstack_t *s, tcb_t *c)
+{
+    if (c->tx_len > 0) {
+        uint32_t n = c->tx_len < c->mss ? c->tx_len : c->mss;
+        send_tcb(s, c, c->snd_una, ACK | PSH, c->tx, n);
+    } else if (c->close_requested && !c->fin_acked) {
+        send_tcb(s, c, c->snd_una, FIN | ACK, NULL, 0);
+    }
+    c->timing = false;
+}
+
 static void on_ack(netstack_t *s, tcb_t *c, const segment_t *g)
 {
     /* Acceptable up to the highest byte ever sent, not just snd_nxt: after
@@ -335,7 +348,8 @@ static void on_ack(netstack_t *s, tcb_t *c, const segment_t *g)
          * than wait for the timeout (fast retransmit). */
         if (++c->dupacks == 3) {
             s->stats.fast_retransmits++;
-            retransmit(s, c);
+            s->stats.retransmissions++;
+            resend_first(s, c);
         }
     }
     if (SEQ_LE(c->snd_una, g->ack)) {
@@ -343,12 +357,90 @@ static void on_ack(netstack_t *s, tcb_t *c, const segment_t *g)
     }
 }
 
-/* Takes the segment's data if it is the next we expect (or overlaps it);
- * anything later is dropped and the peer will send it again. Returns
- * whether an ACK is due. */
+/* Appends data that starts exactly at rcv_nxt, as much as rx has room for;
+ * a FIN after all of it means the peer has finished sending. */
+static void take(tcb_t *c, const uint8_t *data, uint32_t len, bool fin)
+{
+    uint32_t room = TCP_BUF - c->rx_len;
+    uint32_t n = len < room ? len : room;
+    if (n > 0) {
+        memcpy(c->rx + c->rx_len, data, n);
+    }
+    c->rx_len += n;
+    c->rcv_nxt += n;
+    if (fin && n == len && !c->fin_received) {
+        c->fin_received = true;
+        c->rcv_nxt++;
+        if (c->state == TCP_ESTABLISHED) {
+            c->state = TCP_CLOSE_WAIT;
+        }
+    }
+}
+
+/* Keeps a segment that arrived after a gap, if it fits in our window. */
+static void queue(tcb_t *c, uint32_t seq, const uint8_t *data, uint32_t len, bool fin)
+{
+    if (seq - c->rcv_nxt + len > TCP_BUF - c->rx_len || len > sizeof(c->ooo[0].data)) {
+        return;
+    }
+    ooo_segment_t *free_slot = NULL;
+    for (int i = 0; i < OOO_SLOTS; i++) {
+        if (c->ooo[i].used && c->ooo[i].seq == seq && c->ooo[i].len >= len) {
+            return; /* have it already */
+        }
+        if (!c->ooo[i].used && free_slot == NULL) {
+            free_slot = &c->ooo[i];
+        }
+    }
+    if (free_slot != NULL) {
+        free_slot->used = true;
+        free_slot->seq = seq;
+        free_slot->len = (uint16_t)len;
+        free_slot->fin = fin;
+        if (len > 0) {
+            memcpy(free_slot->data, data, len);
+        }
+    }
+}
+
+/* After rcv_nxt moved: takes queued segments that now continue the data. */
+static void merge_queued(tcb_t *c)
+{
+    bool progress = true;
+    while (progress && !c->fin_received) {
+        progress = false;
+        for (int i = 0; i < OOO_SLOTS; i++) {
+            ooo_segment_t *q = &c->ooo[i];
+            if (!q->used || SEQ_LT(c->rcv_nxt, q->seq)) {
+                continue; /* empty, or still after a gap */
+            }
+            uint32_t end = q->seq + q->len;
+            if (SEQ_LT(c->rcv_nxt, end) || (q->fin && end == c->rcv_nxt)) {
+                uint32_t skip = c->rcv_nxt - q->seq;
+                uint32_t before = c->rcv_nxt;
+                take(c, q->data + skip, q->len - skip, q->fin);
+                if (c->rcv_nxt == before) {
+                    continue; /* no room in rx yet */
+                }
+                progress = true;
+                if (SEQ_LT(c->rcv_nxt, end) || (q->fin && !c->fin_received)) {
+                    continue; /* partly taken: the rest waits for room */
+                }
+            }
+            q->used = false; /* taken, or entirely old */
+        }
+    }
+}
+
+/*
+ * Takes the segment's data. What continues the data received so far goes
+ * into rx, together with queued segments it now connects to; a segment
+ * after a gap is queued. Returns whether an ACK is due.
+ */
 static bool on_data(tcb_t *c, const segment_t *g)
 {
-    if (g->len == 0 && !(g->flags & FIN)) {
+    bool fin = (g->flags & FIN) != 0;
+    if (g->len == 0 && !fin) {
         /* An empty segment needs no answer if it is where we expect, but
          * one with an old sequence number must get an ACK (RFC 793): that
          * is how a peer probes a zero window, and how it would learn that
@@ -357,32 +449,22 @@ static bool on_data(tcb_t *c, const segment_t *g)
     }
     uint32_t seq = g->seq;
     const uint8_t *data = g->data;
-    size_t len = g->len;
+    uint32_t len = (uint32_t)g->len;
     if (SEQ_LT(seq, c->rcv_nxt)) {
         uint32_t old = c->rcv_nxt - seq; /* already received */
-        if (old >= len && !((g->flags & FIN) && old == len)) {
+        if (old > len || (old == len && (!fin || c->fin_received))) {
             return true; /* a duplicate: ACK it again, so the peer stops */
         }
-        old = old < len ? old : (uint32_t)len;
         data += old;
         len -= old;
         seq += old;
     }
     if (seq != c->rcv_nxt) {
-        return true; /* out of order: the ACK repeats what we expect */
+        queue(c, seq, data, len, fin);
+        return true; /* the ACK repeats what we expect: a duplicate ACK */
     }
-    size_t room = TCP_BUF - c->rx_len;
-    size_t take = len < room ? len : room;
-    memcpy(c->rx + c->rx_len, data, take);
-    c->rx_len += (uint32_t)take;
-    c->rcv_nxt += (uint32_t)take;
-    if ((g->flags & FIN) && take == len && !c->fin_received) {
-        c->fin_received = true; /* the peer has finished sending */
-        c->rcv_nxt++;
-        if (c->state == TCP_ESTABLISHED) {
-            c->state = TCP_CLOSE_WAIT;
-        }
-    }
+    take(c, data, len, fin);
+    merge_queued(c);
     return true;
 }
 
