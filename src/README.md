@@ -1,3 +1,9 @@
-# Source Code
+# Source
 
-`main.c` holds `main`; every other file here is linked into the unit tests as well. `example.c` and `main.c` are example code; replace them.
+| File | What it does |
+| :--- | :--- |
+| `net.c` | the Internet checksum |
+| `stack.c` | Ethernet, ARP, IPv4, ICMP, UDP |
+| `tcp.c` | TCP |
+| `tap.c` | the TAP device |
+| `main.c` | the `ustack` program |
