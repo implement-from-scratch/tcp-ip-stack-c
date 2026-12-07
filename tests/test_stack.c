@@ -251,6 +251,12 @@ static void test_tcp_out_of_order(void)
     CHECK(g_nout == 1 && out_tcp(0).ack == 101 && out_tcp(0).len == 0);
     send_tcp(40003, 7, 101, iss + 1, F_ACK, "0123456789", false);
     CHECK(g_nout == 2 && out_tcp(0).ack == 111 && out_tcp(1).len == 10);
+    /* A probe with an old sequence number (as Linux probes a zero window)
+     * gets an ACK with our window; a bare ACK where we expect one does not. */
+    send_tcp(40003, 7, 110, iss + 11, F_ACK, NULL, false);
+    CHECK(g_nout == 1 && out_tcp(0).ack == 111 && out_tcp(0).len == 0);
+    send_tcp(40003, 7, 111, iss + 11, F_ACK, NULL, false);
+    CHECK(g_nout == 0);
     send_tcp(40003, 7, 111, iss + 1, F_RST, NULL, false); /* in the window: closes it */
 }
 

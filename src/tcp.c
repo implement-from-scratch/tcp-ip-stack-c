@@ -349,7 +349,11 @@ static void on_ack(netstack_t *s, tcb_t *c, const segment_t *g)
 static bool on_data(tcb_t *c, const segment_t *g)
 {
     if (g->len == 0 && !(g->flags & FIN)) {
-        return false;
+        /* An empty segment needs no answer if it is where we expect, but
+         * one with an old sequence number must get an ACK (RFC 793): that
+         * is how a peer probes a zero window, and how it would learn that
+         * the window opened if our update was lost. */
+        return g->seq != c->rcv_nxt;
     }
     uint32_t seq = g->seq;
     const uint8_t *data = g->data;
