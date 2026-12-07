@@ -98,29 +98,29 @@ typedef struct {
     int arp_next; /* the slot to replace next */
     tcb_t *conns[MAX_CONNS];
     stack_stats_t stats;
-} stack_t;
+} netstack_t;
 
-void stack_init(stack_t *s,
+void stack_init(netstack_t *s,
                 uint32_t ip,
                 const uint8_t mac[6],
                 output_fn out,
                 void *ctx,
                 uint32_t seed);
-void stack_free(stack_t *s);
+void stack_free(netstack_t *s);
 
 /* Handles one received Ethernet frame. */
-void stack_input(stack_t *s, const uint8_t *frame, size_t len, long now);
+void stack_input(netstack_t *s, const uint8_t *frame, size_t len, long now);
 
 /* Runs timers: TCP retransmissions. Call often (every 10 ms or so). */
-void stack_tick(stack_t *s, long now);
+void stack_tick(netstack_t *s, long now);
 
 /* Sends an IPv4 packet: payload is everything after the IP header. Used
  * by the protocols above IP. Returns 0, or -1 if the destination's MAC
  * address is not known yet (an ARP request has been sent instead). */
-int ip_send(stack_t *s, uint32_t dst, uint8_t proto, const uint8_t *payload, size_t len);
+int ip_send(netstack_t *s, uint32_t dst, uint8_t proto, const uint8_t *payload, size_t len);
 
 /* TCP's part (src/tcp.c). */
-void tcp_input(stack_t *s, uint32_t src, uint32_t dst, const uint8_t *seg, size_t len);
-void tcp_poll(stack_t *s); /* timers, the echo service, and sending what can be sent */
+void tcp_input(netstack_t *s, uint32_t src, uint32_t dst, const uint8_t *seg, size_t len);
+void tcp_poll(netstack_t *s); /* timers, the echo service, and sending what can be sent */
 
 #endif /* STACK_H */

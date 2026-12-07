@@ -42,7 +42,7 @@ typedef struct {
     size_t len;
 } segment_t;
 
-static uint32_t random32(stack_t *s)
+static uint32_t random32(netstack_t *s)
 {
     uint32_t x = s->rng;
     x ^= x << 13;
@@ -54,7 +54,7 @@ static uint32_t random32(stack_t *s)
 
 /* ---- sending ---------------------------------------------------------------- */
 
-static void send_segment(stack_t *s,
+static void send_segment(netstack_t *s,
                          uint32_t dst,
                          uint16_t src_port,
                          uint16_t dst_port,
@@ -82,7 +82,9 @@ static void send_segment(stack_t *s,
         seg[21] = 4; /* length */
         put16(seg + 22, OUR_MSS);
     }
-    memcpy(seg + hlen, data, len);
+    if (len > 0) {
+        memcpy(seg + hlen, data, len); /* data may be NULL when len is 0 */
+    }
     uint16_t total = (uint16_t)(hlen + len);
     put16(seg + 16, checksum(seg, total, pseudo_header_sum(s->ip, dst, PROTO_TCP, total)));
     ip_send(s, dst, PROTO_TCP, seg, total);
@@ -97,7 +99,7 @@ static uint16_t window(const tcb_t *c)
 }
 
 static void
-send_tcb(stack_t *s, tcb_t *c, uint32_t seq, uint8_t flags, const uint8_t *data, size_t len)
+send_tcb(netstack_t *s, tcb_t *c, uint32_t seq, uint8_t flags, const uint8_t *data, size_t len)
 {
     c->last_window = window(c);
     send_segment(s,
@@ -113,13 +115,13 @@ send_tcb(stack_t *s, tcb_t *c, uint32_t seq, uint8_t flags, const uint8_t *data,
                  (flags & SYN) != 0);
 }
 
-static void send_ack(stack_t *s, tcb_t *c)
+static void send_ack(netstack_t *s, tcb_t *c)
 {
     send_tcb(s, c, c->snd_nxt, ACK, NULL, 0);
 }
 
 /* A reset for a segment that belongs to no connection (RFC 793, page 36). */
-static void send_reset(stack_t *s, uint32_t src, const segment_t *g)
+static void send_reset(netstack_t *s, uint32_t src, const segment_t *g)
 {
     if (g->flags & RST) {
         return; /* never answer a reset with a reset */
@@ -134,7 +136,7 @@ static void send_reset(stack_t *s, uint32_t src, const segment_t *g)
     s->stats.resets_sent++;
 }
 
-static void start_timer(stack_t *s, tcb_t *c)
+static void start_timer(netstack_t *s, tcb_t *c)
 {
     c->rto_deadline = s->now + c->rto;
 }
@@ -145,7 +147,7 @@ static void start_timer(stack_t *s, tcb_t *c)
  * closed. Sequence space: [snd_una, snd_nxt) is in flight; tx holds the
  * data from snd_una on, and the FIN, if sent, comes after the data.
  */
-static void output(stack_t *s, tcb_t *c)
+static void output(netstack_t *s, tcb_t *c)
 {
     if (c->state != TCP_ESTABLISHED && c->state != TCP_CLOSE_WAIT && c->state != TCP_LAST_ACK) {
         return;
@@ -199,7 +201,7 @@ static void output(stack_t *s, tcb_t *c)
 
 /* ---- connections --------------------------------------------------------------- */
 
-static tcb_t *find(stack_t *s, uint32_t ip, uint16_t remote_port, uint16_t local_port)
+static tcb_t *find(netstack_t *s, uint32_t ip, uint16_t remote_port, uint16_t local_port)
 {
     for (int i = 0; i < MAX_CONNS; i++) {
         tcb_t *c = s->conns[i];
@@ -211,7 +213,7 @@ static tcb_t *find(stack_t *s, uint32_t ip, uint16_t remote_port, uint16_t local
     return NULL;
 }
 
-static void release(stack_t *s, tcb_t *c)
+static void release(netstack_t *s, tcb_t *c)
 {
     for (int i = 0; i < MAX_CONNS; i++) {
         if (s->conns[i] == c) {
@@ -223,7 +225,7 @@ static void release(stack_t *s, tcb_t *c)
 }
 
 /* A SYN to the echo port: a new connection, answered with SYN-ACK. */
-static void accept_syn(stack_t *s, uint32_t src, const segment_t *g)
+static void accept_syn(netstack_t *s, uint32_t src, const segment_t *g)
 {
     int slot = -1;
     for (int i = 0; i < MAX_CONNS && slot < 0; i++) {
@@ -271,7 +273,7 @@ static void rtt_sample(tcb_t *c, int sample)
 }
 
 /* Go back to the oldest unacknowledged byte and send from there. */
-static void retransmit(stack_t *s, tcb_t *c)
+static void retransmit(netstack_t *s, tcb_t *c)
 {
     c->snd_nxt = c->snd_una;
     c->fin_sent = false;
@@ -290,7 +292,7 @@ static void retransmit(stack_t *s, tcb_t *c)
     }
 }
 
-static void on_ack(stack_t *s, tcb_t *c, const segment_t *g)
+static void on_ack(netstack_t *s, tcb_t *c, const segment_t *g)
 {
     if (SEQ_LT(c->snd_una, g->ack) && SEQ_LE(g->ack, c->snd_nxt)) {
         uint32_t acked = g->ack - c->snd_una;
@@ -400,7 +402,7 @@ static bool parse(const uint8_t *p, size_t len, uint32_t src, uint32_t dst, segm
     return true;
 }
 
-void tcp_input(stack_t *s, uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
+void tcp_input(netstack_t *s, uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
 {
     segment_t g;
     if (!parse(p, len, src, dst, &g)) {
@@ -455,7 +457,7 @@ void tcp_input(stack_t *s, uint32_t src, uint32_t dst, const uint8_t *p, size_t 
 
 /* The echo service: what arrived goes back out, and when the peer
  * finishes, so do we. */
-static void echo(stack_t *s, tcb_t *c)
+static void echo(netstack_t *s, tcb_t *c)
 {
     uint32_t n = c->rx_len < TCP_BUF - c->tx_len ? c->rx_len : TCP_BUF - c->tx_len;
     memcpy(c->tx + c->tx_len, c->rx, n);
@@ -468,7 +470,7 @@ static void echo(stack_t *s, tcb_t *c)
     }
 }
 
-void tcp_poll(stack_t *s)
+void tcp_poll(netstack_t *s)
 {
     for (int i = 0; i < MAX_CONNS; i++) {
         tcb_t *c = s->conns[i];

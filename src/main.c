@@ -38,7 +38,7 @@ static int lose(void)
 
 static void write_frame(void *ctx, const uint8_t *frame, size_t len)
 {
-    stack_t *s = ctx;
+    netstack_t *s = ctx;
     if (lose()) {
         s->stats.dropped++;
         return;
@@ -76,7 +76,7 @@ int main(int argc, char *argv[])
     /* A locally administered address: the 2 in the first byte marks it as
      * not assigned by a manufacturer. */
     static const uint8_t MAC[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x02};
-    static stack_t stack;
+    static netstack_t stack;
     stack_init(&stack, ntohl(addr.s_addr), MAC, write_frame, &stack, (uint32_t)now_ms() | 1);
     fprintf(stderr, "ustack: %s on %s\n", argv[2], argv[1]);
 

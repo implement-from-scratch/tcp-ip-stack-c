@@ -16,7 +16,7 @@ static const uint8_t OUR_MAC[6] = {0x02, 0, 0, 0, 0, 0x02};
 static uint8_t g_out[MAX_OUT][FRAME_MAX];
 static size_t g_out_len[MAX_OUT];
 static int g_nout;
-static stack_t g_s;
+static netstack_t g_s;
 static long g_now = 1000;
 
 static void capture(void *ctx, const uint8_t *frame, size_t len)
@@ -76,7 +76,9 @@ static void send_tcp(uint16_t sport,
         seg[21] = 4;
         put16(seg + 22, 1460);
     }
-    memcpy(seg + hlen, data, len);
+    if (len > 0) {
+        memcpy(seg + hlen, data, len); /* data may be NULL when len is 0 */
+    }
     put16(seg + 16,
           checksum(seg,
                    hlen + len,

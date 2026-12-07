@@ -7,7 +7,7 @@
 
 static const uint8_t BROADCAST[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
-void stack_init(stack_t *s,
+void stack_init(netstack_t *s,
                 uint32_t ip,
                 const uint8_t mac[6],
                 output_fn out,
@@ -22,7 +22,7 @@ void stack_init(stack_t *s,
     s->rng = seed != 0 ? seed : 1;
 }
 
-void stack_free(stack_t *s)
+void stack_free(netstack_t *s)
 {
     for (int i = 0; i < MAX_CONNS; i++) {
         free(s->conns[i]);
@@ -31,7 +31,7 @@ void stack_free(stack_t *s)
 }
 
 static void
-send_frame(stack_t *s, const uint8_t dst[6], uint16_t type, const uint8_t *payload, size_t len)
+send_frame(netstack_t *s, const uint8_t dst[6], uint16_t type, const uint8_t *payload, size_t len)
 {
     uint8_t frame[FRAME_MAX];
     if (len > ETH_MTU) {
@@ -57,7 +57,7 @@ send_frame(stack_t *s, const uint8_t dst[6], uint16_t type, const uint8_t *paylo
  */
 #define ARP_LEN 28
 
-static const uint8_t *arp_lookup(const stack_t *s, uint32_t ip)
+static const uint8_t *arp_lookup(const netstack_t *s, uint32_t ip)
 {
     for (int i = 0; i < ARP_CACHE; i++) {
         if (s->arp[i].ip == ip && ip != 0) {
@@ -67,7 +67,7 @@ static const uint8_t *arp_lookup(const stack_t *s, uint32_t ip)
     return NULL;
 }
 
-static void arp_learn(stack_t *s, uint32_t ip, const uint8_t mac[6])
+static void arp_learn(netstack_t *s, uint32_t ip, const uint8_t mac[6])
 {
     for (int i = 0; i < ARP_CACHE; i++) {
         if (s->arp[i].ip == ip) {
@@ -80,7 +80,7 @@ static void arp_learn(stack_t *s, uint32_t ip, const uint8_t mac[6])
     s->arp_next = (s->arp_next + 1) % ARP_CACHE;
 }
 
-static void arp_send(stack_t *s, uint16_t op, const uint8_t *target_mac, uint32_t target_ip)
+static void arp_send(netstack_t *s, uint16_t op, const uint8_t *target_mac, uint32_t target_ip)
 {
     uint8_t p[ARP_LEN];
     put16(p, 1);
@@ -95,7 +95,7 @@ static void arp_send(stack_t *s, uint16_t op, const uint8_t *target_mac, uint32_
     send_frame(s, op == 1 ? BROADCAST : target_mac, ETHERTYPE_ARP, p, ARP_LEN);
 }
 
-static void arp_input(stack_t *s, const uint8_t *p, size_t len)
+static void arp_input(netstack_t *s, const uint8_t *p, size_t len)
 {
     if (len < ARP_LEN || get16(p) != 1 || get16(p + 2) != ETHERTYPE_IPV4 || p[4] != 6 ||
         p[5] != 4) {
@@ -116,7 +116,7 @@ static void arp_input(stack_t *s, const uint8_t *p, size_t len)
 
 /* ---- IPv4 ------------------------------------------------------------------ */
 
-int ip_send(stack_t *s, uint32_t dst, uint8_t proto, const uint8_t *payload, size_t len)
+int ip_send(netstack_t *s, uint32_t dst, uint8_t proto, const uint8_t *payload, size_t len)
 {
     const uint8_t *mac = arp_lookup(s, dst);
     if (mac == NULL) {
@@ -147,7 +147,7 @@ int ip_send(stack_t *s, uint32_t dst, uint8_t proto, const uint8_t *payload, siz
 }
 
 /* ICMP echo (ping): send back the same message with type 0, "reply". */
-static void icmp_input(stack_t *s, uint32_t src, const uint8_t *p, size_t len)
+static void icmp_input(netstack_t *s, uint32_t src, const uint8_t *p, size_t len)
 {
     if (len < 8 || p[0] != 8 || checksum(p, len, 0) != 0) {
         return; /* not an echo request, or damaged */
@@ -163,7 +163,7 @@ static void icmp_input(stack_t *s, uint32_t src, const uint8_t *p, size_t len)
 }
 
 /* UDP: a datagram to port 7 comes back to its sender. */
-static void udp_input(stack_t *s, uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
+static void udp_input(netstack_t *s, uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
 {
     if (len < UDP_HLEN || get16(p + 4) != len) {
         return;
@@ -187,7 +187,7 @@ static void udp_input(stack_t *s, uint32_t src, uint32_t dst, const uint8_t *p, 
     }
 }
 
-static void ip_input(stack_t *s, const uint8_t *p, size_t len)
+static void ip_input(netstack_t *s, const uint8_t *p, size_t len)
 {
     if (len < IP_HLEN || p[0] >> 4 != 4) {
         return;
@@ -225,7 +225,7 @@ static void ip_input(stack_t *s, const uint8_t *p, size_t len)
     }
 }
 
-void stack_input(stack_t *s, const uint8_t *frame, size_t len, long now)
+void stack_input(netstack_t *s, const uint8_t *frame, size_t len, long now)
 {
     s->now = now;
     s->stats.frames_in++;
@@ -248,7 +248,7 @@ void stack_input(stack_t *s, const uint8_t *frame, size_t len, long now)
     tcp_poll(s); /* input may have made data ready to send */
 }
 
-void stack_tick(stack_t *s, long now)
+void stack_tick(netstack_t *s, long now)
 {
     s->now = now;
     tcp_poll(s);
