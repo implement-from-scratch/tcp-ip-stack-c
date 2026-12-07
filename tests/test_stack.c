@@ -84,7 +84,8 @@ static void send_tcp(uint16_t sport,
                    hlen + len,
                    pseudo_header_sum(PEER_IP, OUR_IP, PROTO_TCP, (uint16_t)(hlen + len))));
     uint8_t f[FRAME_MAX];
-    input(f, ip_frame(f, PROTO_TCP, seg, hlen + len));
+    size_t n = ip_frame(f, PROTO_TCP, seg, hlen + len);
+    input(f, n);
 }
 
 /* Fields of TCP segment k of the last output. */
@@ -180,14 +181,16 @@ static void test_udp(void)
     uint8_t d[8 + 4] = {0x30, 0x39, 0, 7, 0, 12, 0, 0, 'e', 'c', 'h', 'o'};
     put16(d + 6, checksum(d, sizeof(d), pseudo_header_sum(PEER_IP, OUR_IP, PROTO_UDP, 12)));
     uint8_t f[FRAME_MAX];
-    input(f, ip_frame(f, PROTO_UDP, d, sizeof(d)));
+    size_t n = ip_frame(f, PROTO_UDP, d, sizeof(d));
+    input(f, n);
     CHECK(g_nout == 1);
     const uint8_t *u = g_out[0] + ETH_HLEN + IP_HLEN;
     CHECK(get16(u) == 7 && get16(u + 2) == 12345 && memcmp(u + 8, "echo", 4) == 0);
     CHECK(checksum(u, 12, pseudo_header_sum(OUR_IP, PEER_IP, PROTO_UDP, 12)) == 0);
     put16(d + 2, 9); /* another port: nothing */
     put16(d + 6, 0); /* no checksum: allowed for UDP over IPv4 */
-    input(f, ip_frame(f, PROTO_UDP, d, sizeof(d)));
+    n = ip_frame(f, PROTO_UDP, d, sizeof(d));
+    input(f, n);
     CHECK(g_nout == 0);
 }
 

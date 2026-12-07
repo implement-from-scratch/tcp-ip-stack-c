@@ -45,13 +45,14 @@ typedef struct {
      * not acknowledged, then the ones not sent yet. */
     uint32_t iss;     /* our initial sequence number */
     uint32_t snd_una; /* oldest unacknowledged */
-    uint32_t snd_nxt; /* next to send */
+    uint32_t snd_nxt; /* next to send (moves back when retransmitting) */
+    uint32_t snd_max; /* highest sequence number sent so far, plus one */
     uint32_t snd_wnd; /* the peer's receive window */
     uint16_t mss;     /* largest segment the peer accepts */
     uint8_t tx[TCP_BUF];
     uint32_t tx_len;
-    bool close_requested; /* send a FIN once tx is empty */
-    bool fin_sent;
+    bool close_requested; /* send a FIN after the data in tx */
+    bool fin_acked;
 
     /* Receiving. rx holds bytes received in order and not yet consumed. */
     uint32_t rcv_nxt; /* next expected */

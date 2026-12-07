@@ -141,11 +141,22 @@ static void start_timer(netstack_t *s, tcb_t *c)
     c->rto_deadline = s->now + c->rto;
 }
 
+static void advance(tcb_t *c, uint32_t n)
+{
+    c->snd_nxt += n;
+    if (SEQ_LT(c->snd_max, c->snd_nxt)) {
+        c->snd_max = c->snd_nxt;
+    }
+}
+
 /*
  * Sends whatever the windows allow: new data up to the peer's receive
  * window, then a FIN once everything is sent and the connection is being
- * closed. Sequence space: [snd_una, snd_nxt) is in flight; tx holds the
- * data from snd_una on, and the FIN, if sent, comes after the data.
+ * closed. Sequence space: tx holds the data from snd_una on, and the FIN,
+ * once requested, takes the sequence number after the data:
+ *
+ *   snd_una            snd_nxt                       snd_una + tx_len
+ *     | sent, unacked     | not sent yet                 | FIN
  */
 static void output(netstack_t *s, tcb_t *c)
 {
@@ -153,7 +164,8 @@ static void output(netstack_t *s, tcb_t *c)
         return;
     }
     uint32_t in_flight = c->snd_nxt - c->snd_una;
-    uint32_t data_sent = in_flight - (c->fin_sent ? 1 : 0);
+    bool fin_out = in_flight > c->tx_len; /* the FIN is between snd_una and snd_nxt */
+    uint32_t data_sent = fin_out ? c->tx_len : in_flight;
     while (data_sent < c->tx_len) {
         uint32_t window_left = c->snd_wnd > in_flight ? c->snd_wnd - in_flight : 0;
         uint32_t n = c->tx_len - data_sent;
@@ -174,17 +186,16 @@ static void output(netstack_t *s, tcb_t *c)
             c->rtt_seq = c->snd_nxt + n;
             c->rtt_start = s->now;
         }
-        c->snd_nxt += n;
+        advance(c, n);
         in_flight += n;
         data_sent += n;
         if (c->rto_deadline == 0) {
             start_timer(s, c);
         }
     }
-    if (c->close_requested && !c->fin_sent && data_sent == c->tx_len) {
+    if (c->close_requested && !fin_out && !c->fin_acked && data_sent == c->tx_len) {
         send_tcb(s, c, c->snd_nxt, FIN | ACK, NULL, 0);
-        c->snd_nxt++;
-        c->fin_sent = true;
+        advance(c, 1);
         if (c->state == TCP_CLOSE_WAIT) {
             c->state = TCP_LAST_ACK;
         }
@@ -248,6 +259,7 @@ static void accept_syn(netstack_t *s, uint32_t src, const segment_t *g)
     c->iss = random32(s);
     c->snd_una = c->iss;
     c->snd_nxt = c->iss + 1;
+    c->snd_max = c->iss + 1;
     c->snd_wnd = g->window;
     c->mss = g->mss ? (g->mss < OUR_MSS ? g->mss : OUR_MSS) : DEFAULT_MSS;
     c->rto = RTO_INITIAL;
@@ -276,7 +288,6 @@ static void rtt_sample(tcb_t *c, int sample)
 static void retransmit(netstack_t *s, tcb_t *c)
 {
     c->snd_nxt = c->snd_una;
-    c->fin_sent = false;
     c->timing = false; /* Karn's rule: no samples from retransmitted data */
     s->stats.retransmissions++;
     if (c->state == TCP_SYN_RCVD) {
@@ -286,7 +297,7 @@ static void retransmit(netstack_t *s, tcb_t *c)
         /* A window probe: one byte, which the peer must answer with its
          * current window even if it cannot take the byte. */
         send_tcb(s, c, c->snd_nxt, ACK, c->tx, 1);
-        c->snd_nxt++;
+        advance(c, 1);
     } else {
         output(s, c);
     }
@@ -294,12 +305,21 @@ static void retransmit(netstack_t *s, tcb_t *c)
 
 static void on_ack(netstack_t *s, tcb_t *c, const segment_t *g)
 {
-    if (SEQ_LT(c->snd_una, g->ack) && SEQ_LE(g->ack, c->snd_nxt)) {
+    /* Acceptable up to the highest byte ever sent, not just snd_nxt: after
+     * a timeout snd_nxt goes back, and the ACK for data sent before it may
+     * still arrive. */
+    if (SEQ_LT(c->snd_una, g->ack) && SEQ_LE(g->ack, c->snd_max)) {
         uint32_t acked = g->ack - c->snd_una;
         uint32_t data = acked < c->tx_len ? acked : c->tx_len;
+        if (acked > c->tx_len) {
+            c->fin_acked = true; /* the ACK covers the FIN after the data */
+        }
         memmove(c->tx, c->tx + data, c->tx_len - data);
         c->tx_len -= data;
         c->snd_una = g->ack;
+        if (SEQ_LT(c->snd_nxt, c->snd_una)) {
+            c->snd_nxt = c->snd_una;
+        }
         if (c->timing && SEQ_LE(c->rtt_seq, g->ack)) {
             rtt_sample(c, (int)(s->now - c->rtt_start));
             c->timing = false;
@@ -307,8 +327,8 @@ static void on_ack(netstack_t *s, tcb_t *c, const segment_t *g)
         c->retries = 0;
         c->dupacks = 0;
         /* Restart the timer for what is still in flight, or stop it. */
-        c->rto_deadline = c->snd_una == c->snd_nxt ? 0 : s->now + c->rto;
-    } else if (g->ack == c->snd_una && g->len == 0 && c->snd_una != c->snd_nxt &&
+        c->rto_deadline = c->snd_una == c->snd_max ? 0 : s->now + c->rto;
+    } else if (g->ack == c->snd_una && g->len == 0 && c->snd_una != c->snd_max &&
                g->window == c->snd_wnd) {
         /* A duplicate ACK: the peer got a segment after a gap. Three in a
          * row almost certainly mean a lost segment: resend it now rather
@@ -446,7 +466,7 @@ void tcp_input(netstack_t *s, uint32_t src, uint32_t dst, const uint8_t *p, size
     if (g.flags & ACK) {
         on_ack(s, c, &g);
     }
-    if (c->state == TCP_LAST_ACK && c->fin_sent && c->snd_una == c->snd_nxt) {
+    if (c->state == TCP_LAST_ACK && c->fin_acked) {
         release(s, c); /* our FIN is acknowledged: the connection is over */
         return;
     }
