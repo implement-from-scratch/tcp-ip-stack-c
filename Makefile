@@ -4,14 +4,14 @@
 # tests, one program each), tests/integration.sh (optional end-to-end test).
 # Every repo uses the same target names; see `make help`.
 
-TARGET := app
+TARGET := ustack
 
 CC ?= gcc
 # CFLAGS and LDFLAGS are for the user (make CFLAGS="-O0 -g"). Required flags
 # live in ALL_CFLAGS so that overriding CFLAGS does not drop them.
 CFLAGS ?= -O2
 LDFLAGS ?=
-ALL_CFLAGS := -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pedantic -Iinclude \
+ALL_CFLAGS := -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -pedantic -Iinclude \
 	$(CFLAGS)
 ALL_LDFLAGS := $(LDFLAGS)
 LIBS :=
@@ -61,9 +61,11 @@ test: $(TEST_BINS)
 test-one: $(BUILD_DIR)/test_$(T)
 	./$(BUILD_DIR)/test_$(T)
 
+# The integration tests create a TAP device: root, through sudo unless root already.
+SUDO := $(if $(filter 0,$(shell id -u)),,sudo)
+
 integration-test: $(TARGET)
-	@if [ -x tests/integration.sh ]; then ./tests/integration.sh ./$(TARGET); \
-	else echo "No tests/integration.sh"; fi
+	$(SUDO) ./tests/integration.sh ./$(TARGET)
 
 check: format-check lint docs-check test integration-test
 
@@ -75,7 +77,7 @@ format-check:
 
 lint:
 	cppcheck --enable=warning,performance,portability --error-exitcode=1 --inline-suppr \
-		--suppress=missingIncludeSystem -D_POSIX_C_SOURCE=200809L -Iinclude src tests
+		--suppress=missingIncludeSystem -D_GNU_SOURCE -Iinclude src tests
 
 # Code quoted in docs/ must match the source (see the script for the rules).
 docs-check:
@@ -88,7 +90,7 @@ sanitize:
 # The integration script runs the program under the command given after it.
 valgrind: $(TEST_BINS) $(TARGET)
 	@set -e; for t in $(TEST_BINS); do $(VALGRIND) ./$$t; done
-	@if [ -x tests/integration.sh ]; then ./tests/integration.sh ./$(TARGET) $(VALGRIND); fi
+	$(SUDO) ./tests/integration.sh ./$(TARGET) $(VALGRIND)
 
 coverage:
 	$(MAKE) clean
@@ -106,8 +108,8 @@ clean:
 DOCKER_IMAGE := ifs-$(TARGET)-dev
 docker-check:
 	docker build -t $(DOCKER_IMAGE) .
-	docker run --rm --cap-add=SYS_PTRACE -u "$$(id -u):$$(id -g)" -v "$(CURDIR)":/work \
-		$(DOCKER_IMAGE) sh -c 'make check && make sanitize'
+	docker run --rm --cap-add=SYS_PTRACE --cap-add=NET_ADMIN --device /dev/net/tun \
+		-v "$(CURDIR)":/work $(DOCKER_IMAGE) sh -c 'make check && make sanitize'
 
 # Rust projects (Cargo.toml at the root)
 rust-build:
